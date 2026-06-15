@@ -35,6 +35,7 @@ export const Canvas: React.FC<CanvasProps> = ({
 }) => {
   const staticCanvasRef = useRef<HTMLCanvasElement>(null);
   const interactiveCanvasRef = useRef<HTMLCanvasElement>(null);
+  const lastCursorEmit = useRef<number>(0);
 
   // Resolve unused roomId warning
   useEffect(() => {
@@ -67,8 +68,12 @@ export const Canvas: React.FC<CanvasProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.width / dpr;
+    const h = canvas.height / dpr;
+
     // Clear static canvas
-    ctx.clearRect(0, 0, canvas.width / (window.devicePixelRatio || 1), canvas.height / (window.devicePixelRatio || 1));
+    ctx.clearRect(0, 0, w, h);
 
     elements.forEach(element => {
       ctx.lineWidth = element.width;
@@ -82,37 +87,43 @@ export const Canvas: React.FC<CanvasProps> = ({
 
       if (element.type === 'freehand' || element.type === 'eraser') {
         if (element.type === 'eraser') {
-          // Erase draws white over client board
-          ctx.strokeStyle = '#ffffff';
+          ctx.globalCompositeOperation = 'destination-out';
+        } else {
+          ctx.globalCompositeOperation = 'source-over';
         }
         ctx.beginPath();
-        ctx.moveTo(points[0].x, points[0].y);
+        ctx.moveTo(points[0].x * w, points[0].y * h);
         for (let i = 1; i < points.length; i++) {
-          ctx.lineTo(points[i].x, points[i].y);
+          ctx.lineTo(points[i].x * w, points[i].y * h);
         }
         ctx.stroke();
+        ctx.globalCompositeOperation = 'source-over'; // Reset
       } else if (element.type === 'line') {
         if (points.length < 2) return;
         ctx.beginPath();
-        ctx.moveTo(points[0].x, points[0].y);
-        ctx.lineTo(points[1].x, points[1].y);
+        ctx.moveTo(points[0].x * w, points[0].y * h);
+        ctx.lineTo(points[1].x * w, points[1].y * h);
         ctx.stroke();
       } else if (element.type === 'rectangle') {
         if (points.length < 2) return;
-        const x = points[0].x;
-        const y = points[0].y;
-        const w = points[1].x - x;
-        const h = points[1].y - y;
-        ctx.strokeRect(x, y, w, h);
+        const x1 = points[0].x * w;
+        const y1 = points[0].y * h;
+        const x2 = points[1].x * w;
+        const y2 = points[1].y * h;
+        ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
       } else if (element.type === 'circle') {
         if (points.length < 2) return;
-        const r = Math.sqrt(Math.pow(points[1].x - points[0].x, 2) + Math.pow(points[1].y - points[0].y, 2));
+        const x1 = points[0].x * w;
+        const y1 = points[0].y * h;
+        const x2 = points[1].x * w;
+        const y2 = points[1].y * h;
+        const r = Math.sqrt(Math.pow(x2 - x1, 2) + Math.pow(y2 - y1, 2));
         ctx.beginPath();
-        ctx.arc(points[0].x, points[0].y, r, 0, 2 * Math.PI);
+        ctx.arc(x1, y1, r, 0, 2 * Math.PI);
         ctx.stroke();
       } else if (element.type === 'text') {
         ctx.font = `${element.fontSize || 20}px sans-serif`;
-        ctx.fillText(element.text || '', points[0].x, points[0].y);
+        ctx.fillText(element.text || '', points[0].x * w, points[0].y * h);
       }
     });
   }, [elements]);
@@ -255,21 +266,36 @@ export const Canvas: React.FC<CanvasProps> = ({
 
     setIsDrawing(true);
     setCurrentPoints([point]);
+
+    const canvas = interactiveCanvasRef.current;
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas ? canvas.width / dpr : 1;
+    const h = canvas ? canvas.height / dpr : 1;
+    const relPoint = { x: point.x / w, y: point.y / h };
     
-    // Broadcast Draw Start
+    // Broadcast Draw Start (normalized)
     emitWebSocketAction('DRAW_START', {
       tool,
       color,
       width,
-      points: [point]
+      points: [relPoint]
     });
   };
 
   const handleMove = (e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
     const point = getCoordinates(e);
     
-    // Throttle cursor update broadcasts
-    onCursorMove(point.x, point.y);
+    const canvas = interactiveCanvasRef.current;
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas ? canvas.width / dpr : 1;
+    const h = canvas ? canvas.height / dpr : 1;
+
+    // Throttle cursor update broadcasts (send relative coordinates)
+    const now = Date.now();
+    if (now - lastCursorEmit.current > 80) {
+      onCursorMove(point.x / w, point.y / h);
+      lastCursorEmit.current = now;
+    }
 
     if (!isDrawing) return;
 
@@ -283,12 +309,17 @@ export const Canvas: React.FC<CanvasProps> = ({
     setCurrentPoints(updatedPoints);
     drawActivePreview(updatedPoints);
 
-    // Broadcast Draw Progress
+    const relPoints = updatedPoints.map(p => ({
+      x: p.x / w,
+      y: p.y / h
+    }));
+
+    // Broadcast Draw Progress (normalized)
     emitWebSocketAction('DRAW_PROGRESS', {
       tool,
       color,
       width,
-      points: updatedPoints
+      points: relPoints
     });
   };
 
@@ -302,6 +333,16 @@ export const Canvas: React.FC<CanvasProps> = ({
       ctx?.clearRect(0, 0, canvas.width / (window.devicePixelRatio || 1), canvas.height / (window.devicePixelRatio || 1));
     }
 
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas ? canvas.width / dpr : 1;
+    const h = canvas ? canvas.height / dpr : 1;
+
+    // Convert local absolute points to relative points
+    const relativePoints = currentPoints.map(p => ({
+      x: p.x / w,
+      y: p.y / h
+    }));
+
     // Save history state
     setUndoStack([...undoStack, elements]);
     setRedoStack([]); // Clear redo stack on new action
@@ -309,8 +350,8 @@ export const Canvas: React.FC<CanvasProps> = ({
     const newElement: CanvasElement = {
       id: `elem-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
       type: tool === 'eraser' ? 'eraser' : tool as any,
-      points: currentPoints,
-      color: tool === 'eraser' ? '#ffffff' : color,
+      points: relativePoints,
+      color: tool === 'eraser' ? 'transparent' : color,
       width
     };
 
@@ -337,13 +378,18 @@ export const Canvas: React.FC<CanvasProps> = ({
       return;
     }
 
+    const canvas = interactiveCanvasRef.current;
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas ? canvas.width / dpr : 1;
+    const h = canvas ? canvas.height / dpr : 1;
+
     setUndoStack([...undoStack, elements]);
     setRedoStack([]);
 
     const newElement: CanvasElement = {
       id: `elem-${Date.now()}`,
       type: 'text',
-      points: [{ x: textInput.x, y: textInput.y }],
+      points: [{ x: textInput.x / w, y: textInput.y / h }],
       color,
       width: 1,
       text: textInput.val,
@@ -460,35 +506,44 @@ export const Canvas: React.FC<CanvasProps> = ({
       const p = data.payload;
       if (!p.points || p.points.length === 0) return;
 
-      ctx.clearRect(0, 0, canvas.width / (window.devicePixelRatio || 1), canvas.height / (window.devicePixelRatio || 1));
+      const dpr = window.devicePixelRatio || 1;
+      const w = canvas.width / dpr;
+      const h = canvas.height / dpr;
+
+      ctx.clearRect(0, 0, w, h);
       ctx.lineWidth = p.width;
       ctx.strokeStyle = p.tool === 'eraser' ? '#d1d5db' : p.color;
       ctx.fillStyle = p.color;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
 
+      // Map relative peer points back to local absolute coordinates
+      const mappedPoints = p.points.map((pt: Point) => ({
+        x: pt.x * w,
+        y: pt.y * h
+      }));
+
       if (p.tool === 'freehand' || p.tool === 'eraser') {
         ctx.beginPath();
-        ctx.moveTo(p.points[0].x, p.points[0].y);
-        for (let i = 1; i < p.points.length; i++) {
-          ctx.lineTo(p.points[i].x, p.points[i].y);
+        ctx.moveTo(mappedPoints[0].x, mappedPoints[0].y);
+        for (let i = 1; i < mappedPoints.length; i++) {
+          ctx.lineTo(mappedPoints[i].x, mappedPoints[i].y);
         }
         ctx.stroke();
       } else if (p.tool === 'line') {
+        if (mappedPoints.length < 2) return;
         ctx.beginPath();
-        ctx.moveTo(p.points[0].x, p.points[0].y);
-        ctx.lineTo(p.points[1].x, p.points[1].y);
+        ctx.moveTo(mappedPoints[0].x, mappedPoints[0].y);
+        ctx.lineTo(mappedPoints[1].x, mappedPoints[1].y);
         ctx.stroke();
       } else if (p.tool === 'rectangle') {
-        const x = p.points[0].x;
-        const y = p.points[0].y;
-        const w = p.points[1].x - x;
-        const h = p.points[1].y - y;
-        ctx.strokeRect(x, y, w, h);
+        if (mappedPoints.length < 2) return;
+        ctx.strokeRect(mappedPoints[0].x, mappedPoints[0].y, mappedPoints[1].x - mappedPoints[0].x, mappedPoints[1].y - mappedPoints[0].y);
       } else if (p.tool === 'circle') {
-        const r = Math.sqrt(Math.pow(p.points[1].x - p.points[0].x, 2) + Math.pow(p.points[1].y - p.points[0].y, 2));
+        if (mappedPoints.length < 2) return;
+        const r = Math.sqrt(Math.pow(mappedPoints[1].x - mappedPoints[0].x, 2) + Math.pow(mappedPoints[1].y - mappedPoints[0].y, 2));
         ctx.beginPath();
-        ctx.arc(p.points[0].x, p.points[0].y, r, 0, 2 * Math.PI);
+        ctx.arc(mappedPoints[0].x, mappedPoints[0].y, r, 0, 2 * Math.PI);
         ctx.stroke();
       }
     };
@@ -693,13 +748,12 @@ export const Canvas: React.FC<CanvasProps> = ({
               if (e.key === 'Enter') commitTextElement();
               if (e.key === 'Escape') setTextInput(null);
             }}
-            className="absolute bg-transparent border border-dashed border-indigo-500 outline-none p-1 font-sans font-medium rounded shadow-sm"
+            className="absolute bg-white border-2 border-indigo-500 outline-none px-2 py-1 font-sans font-medium rounded-lg shadow-xl text-slate-800 z-50 min-w-[150px]"
             style={{
               left: textInput.x,
-              top: textInput.y - 14,
-              fontSize: `${fontSize}px`,
-              color,
-              lineHeight: '1',
+              top: textInput.y - 18,
+              fontSize: `16px`,
+              lineHeight: '1.2',
             }}
           />
         )}
@@ -707,16 +761,19 @@ export const Canvas: React.FC<CanvasProps> = ({
         {/* User Cursors layer */}
         {Object.values(cursors).map((cursor) => {
           if (cursor.userId === userId) return null;
+          const canvas = interactiveCanvasRef.current;
+          const dpr = window.devicePixelRatio || 1;
+          const w = canvas ? canvas.width / dpr : 0;
+          const h = canvas ? canvas.height / dpr : 0;
           return (
             <div
               key={cursor.userId}
               className="absolute pointer-events-none transition-all duration-75 ease-out select-none"
-              style={{ left: cursor.x, top: cursor.y }}
+              style={{ left: cursor.x * w, top: cursor.y * h }}
             >
               {/* Pointer Icon */}
               <div 
-                className="w-3.5 h-3.5 rounded-full border-2 border-white shadow-md"
-                style={{ backgroundColor: color }} // can use user specific colors if desired
+                className="w-3.5 h-3.5 rounded-full border-2 border-white shadow-md bg-emerald-500"
               />
               {/* Username label */}
               <div className="absolute left-4 top-0 bg-slate-900/90 text-white text-[10px] font-semibold px-2 py-0.5 rounded shadow-lg border border-slate-700 whitespace-nowrap">
