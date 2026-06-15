@@ -1,0 +1,12 @@
+@import "tailwindcss";
+
+/* Custom utility for canvas background grid patterns if needed */
+.canvas-grid {
+  background-size: 20px 20px;
+  background-image: radial-gradient(circle, #e5e7eb 1px, transparent 1px);
+}
+
+.canvas-grid-dark {
+  background-size: 20px 20px;
+  background-image: radial-gradient(circle, #374151 1px, transparent 1px);
+}

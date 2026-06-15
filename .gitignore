@@ -1,0 +1,32 @@
+# Java build outputs
+**/target/
+**/*.class
+**/*.jar
+**/*.war
+**/*.ear
+.mvn/wrapper/maven-wrapper.jar
+
+# Node build outputs & packages
+**/node_modules/
+**/dist/
+.eslintcache
+
+# IDE specific files
+.idea/
+*.iml
+.vscode/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Local environment / properties overrides
+.env
+.env.local
+.env.*.local
+**/application-local.properties
